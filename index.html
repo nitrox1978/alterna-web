@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>Alterna Immagini</title>
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Alterna">
+<meta name="theme-color" content="#000000">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-192.png">
+<link rel="manifest" href="manifest.json">
+<style>
+/*
+VOICE: semplice e diretto, come l'app Android.
+IDEA: un visore di foto da tasca.
+PICTURE: le immagini stesse, a tutto schermo.
+COLOUR and TYPE: fondo scuro, accento blu, carattere di sistema.
+LAYOUT: griglia 2x2 di riquadri e un pulsante grande in basso.
+*/
+:root{--bg:#101418;--card:#1F2730;--line:#3A4654;--ink:#fff;--soft:#9AA7B4;--acc:#1E5EFF}
+*{box-sizing:border-box;margin:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;background:#000;color:var(--ink);font:16px/1.4 -apple-system,system-ui,Roboto,sans-serif;overflow:hidden;
+  -webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+.vista{position:fixed;inset:0;display:none}
+.vista.on{display:flex}
+
+/* Scelta */
+#scelta{flex-direction:column;background:var(--bg);
+  padding:calc(env(safe-area-inset-top) + 24px) 16px calc(env(safe-area-inset-bottom) + 16px)}
+#scelta h1{font-size:24px;text-align:center;font-weight:600}
+#scelta p{color:var(--soft);font-size:14px;text-align:center;margin-top:4px}
+.griglia{flex:1;display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:12px;margin:16px 0;min-height:0}
+.box{position:relative;border:2px solid var(--line);border-radius:16px;background:var(--card) center/cover no-repeat;
+  display:flex;align-items:center;justify-content:center;text-align:center;color:#C9D3DD;font-size:15px;padding:8px;cursor:pointer;overflow:hidden}
+.box.piena span.testo{display:none}
+.box .num{position:absolute;top:8px;left:8px;width:32px;height:32px;border-radius:50%;background:rgba(30,94,255,.85);
+  color:#fff;display:flex;align-items:center;justify-content:center;font-weight:600}
+.box input{position:absolute;inset:0;opacity:0;width:100%;height:100%;cursor:pointer}
+.btn{height:60px;border:0;border-radius:14px;background:var(--acc);color:#fff;font-size:20px;font-weight:600;width:100%}
+.btn:disabled{opacity:.4}
+.btn.sec{background:#2A333D}
+
+/* Visione */
+#visione{background:#000;align-items:center;justify-content:center}
+#visione img{width:100%;height:100%;object-fit:contain;pointer-events:none}
+
+/* Domanda e fine */
+#domanda,#fine{background:rgba(0,0,0,.92);flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:24px;text-align:center}
+#domanda h2,#fine h2{font-size:22px;font-weight:600}
+#domanda .riga{display:flex;gap:12px;width:100%;max-width:420px}
+#fine p{color:var(--soft)}
+#attesa{background:var(--bg);align-items:center;justify-content:center;color:var(--soft)}
+</style>
+</head>
+<body>
+
+<div id="attesa" class="vista on">Caricamento…</div>
+
+<section id="scelta" class="vista">
+  <h1>Scegli le 4 immagini</h1>
+  <p>1 e 2 si vedono all'inizio, poi 3 e 4 si alternano</p>
+  <div class="griglia" id="griglia"></div>
+  <button class="btn" id="avvia" disabled>Avvia</button>
+</section>
+
+<section id="visione" class="vista"><img id="foto" alt=""></section>
+
+<section id="domanda" class="vista">
+  <h2>Vuoi caricare altre immagini?</h2>
+  <div class="riga">
+    <button class="btn sec" id="no">No, esci</button>
+    <button class="btn" id="si">Sì</button>
+  </div>
+</section>
+
+<section id="fine" class="vista">
+  <h2>Fine</h2>
+  <p>Puoi chiudere l'app.<br>Alla prossima apertura ripartirà con le stesse immagini.</p>
+</section>
+
+<script>
+{
+const N = 4, TOCCHI = 10, LATO_MAX = 1800;
+const urls = new Array(N).fill(null);   // object URL delle immagini caricate
+let indice = 0, tocchi = 0;
+
+/* ---------- Archivio (IndexedDB) ---------- */
+let dbP = null;
+function db() {
+  if (!dbP) dbP = new Promise((ok, ko) => {
+    const r = indexedDB.open('alterna', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('img');
+    r.onsuccess = () => ok(r.result);
+    r.onerror = () => ko(r.error);
+  });
+  return dbP;
+}
+async function salva(i, blob) {
+  try {
+    const d = await db();
+    await new Promise((ok, ko) => {
+      const t = d.transaction('img', 'readwrite');
+      t.objectStore('img').put(blob, 'i' + i);
+      t.oncomplete = ok; t.onerror = () => ko(t.error);
+    });
+  } catch (e) { avviso('Attenzione: immagine non salvata'); }
+}
+async function leggi(i) {
+  try {
+    const d = await db();
+    return await new Promise(ok => {
+      const r = d.transaction('img').objectStore('img').get('i' + i);
+      r.onsuccess = () => ok(r.result || null);
+      r.onerror = () => ok(null);
+    });
+  } catch (e) { return null; }
+}
+
+/* ---------- Ridimensiona la foto scelta ---------- */
+function ridimensiona(file) {
+  return new Promise((ok, ko) => {
+    const u = URL.createObjectURL(file);
+    const im = new Image();
+    im.onload = () => {
+      const s = Math.min(1, LATO_MAX / Math.max(im.naturalWidth, im.naturalHeight));
+      const c = document.createElement('canvas');
+      c.width = Math.round(im.naturalWidth * s);
+      c.height = Math.round(im.naturalHeight * s);
+      c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(u);
+      c.toBlob(b => b ? ok(b) : ko(new Error('conversione')), 'image/jpeg', 0.92);
+    };
+    im.onerror = () => { URL.revokeObjectURL(u); ko(new Error('lettura')); };
+    im.src = u;
+  });
+}
+
+function impostaUrl(i, blob) {
+  if (urls[i]) URL.revokeObjectURL(urls[i]);
+  urls[i] = URL.createObjectURL(blob);
+}
+
+/* ---------- Viste ---------- */
+function mostra(id) {
+  document.querySelectorAll('.vista').forEach(v => v.classList.toggle('on', v.id === id));
+}
+function avviso(t) { try { console.warn(t); } catch (e) {} }
+
+/* ---------- Schermata di scelta ---------- */
+const griglia = document.getElementById('griglia');
+const bAvvia = document.getElementById('avvia');
+griglia.innerHTML = Array.from({length: N}, (_, i) =>
+  `<label class="box" id="box${i}"><span class="num">${i + 1}</span>` +
+  `<span class="testo">Immagine ${i + 1}<br><br>Tocca per scegliere</span>` +
+  `<input type="file" accept="image/*" data-i="${i}"></label>`).join('');
+
+griglia.addEventListener('change', async e => {
+  const inp = e.target;
+  if (!inp.files || !inp.files[0]) return;
+  const i = Number(inp.dataset.i);
+  const box = document.getElementById('box' + i);
+  box.style.opacity = '.5';
+  try {
+    const blob = await ridimensiona(inp.files[0]);
+    impostaUrl(i, blob);
+    await salva(i, blob);
+  } catch (err) {
+    avviso('Impossibile aprire l\'immagine');
+  }
+  box.style.opacity = '';
+  inp.value = '';
+  aggiornaScelta();
+});
+
+function aggiornaScelta() {
+  urls.forEach((u, i) => {
+    const box = document.getElementById('box' + i);
+    box.classList.toggle('piena', !!u);
+    box.style.backgroundImage = u ? `url("${u}")` : '';
+  });
+  bAvvia.disabled = !tutte();
+}
+const tutte = () => urls.every(Boolean);
+
+bAvvia.addEventListener('click', () => { if (tutte()) avviaVisione(); });
+
+/* ---------- Visione ---------- */
+const foto = document.getElementById('foto');
+function avviaVisione() {
+  indice = 0; tocchi = 0;
+  foto.src = urls[0];
+  mostra('visione');
+  try {
+    const el = document.documentElement;
+    const r = (el.requestFullscreen || el.webkitRequestFullscreen)?.call(el);
+    if (r && r.catch) r.catch(() => {});
+  } catch (e) {}
+}
+
+document.getElementById('visione').addEventListener('click', () => {
+  if (indice < 2) {
+    indice++;                         // 1 -> 2 -> 3
+  } else {
+    tocchi++;                         // alternanza 3 <-> 4
+    if (tocchi >= TOCCHI) { mostra('domanda'); return; }
+    indice = indice === 2 ? 3 : 2;
+  }
+  foto.src = urls[indice];
+});
+
+/* ---------- Domanda finale ---------- */
+document.getElementById('si').addEventListener('click', () => { aggiornaScelta(); mostra('scelta'); });
+document.getElementById('no').addEventListener('click', () => {
+  mostra('fine');
+  try {
+    if (document.fullscreenElement || document.webkitFullscreenElement) {
+      const r = (document.exitFullscreen || document.webkitExitFullscreen)?.call(document);
+      if (r && r.catch) r.catch(() => {});
+    }
+  } catch (e) {}
+});
+
+// Riaprendo l'app dalla schermata Home dopo la fine, riparte la sequenza
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' &&
+      document.getElementById('fine').classList.contains('on') && tutte()) {
+    avviaVisione();
+  }
+});
+
+/* ---------- Avvio ---------- */
+(async () => {
+  for (let i = 0; i < N; i++) {
+    const b = await leggi(i);
+    if (b) impostaUrl(i, b);
+  }
+  aggiornaScelta();
+  if (tutte()) avviaVisione(); else mostra('scelta');
+})();
+}
+</script>
+</body>
+</html>
